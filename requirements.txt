@@ -1,0 +1,46 @@
+# Bantu AI. Use Python 3.11 or 3.12 (winsdk has no ready-made build for 3.13+).
+# Pinned to the versions the test suite passed on, 2026-12-20. Everything is free.
+
+# AI services and keys
+google-genai==3.12.0
+groq==1.7.0
+keyring==25.7.0
+python-dotenv==1.2.4
+
+# Windows: screen text, windows, volume, apps
+winsdk==1.0.0b10
+pywin32==312
+comtypes==1.5.0
+pycaw==20260927
+psutil==7.2.2
+AppOpener==1.7
+keyboard==0.13.5
+pyautogui==0.9.54
+pillow==13.0.0
+
+# Files and documents
+send2trash==2.2.0
+pypdf==7.4.2
+python-docx==1.2.0
+openpyxl==3.1.5
+
+# Web. ddgs is not pinned: search sites change, and old versions stop working.
+requests==2.34.2
+beautifulsoup4==4.15.0
+ddgs>=9.16.1
+selenium==4.55.0
+webdriver-manager==4.1.2
+
+# Voice. edge-tts is not pinned: 7.2.8 began failing with a 403 and 7.4.2 fixed it.
+edge-tts>=7.4.2
+sounddevice==0.5.6
+soundcard==0.4.6
+numpy==2.4.6
+pygame==2.6.1
+
+# Interface
+PyQt5==5.15.11
+
+# Calendar
+icalendar==7.3.3
+recurring-ical-events==3.10.3

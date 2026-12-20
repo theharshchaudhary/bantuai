@@ -1,0 +1,2 @@
+# Batch files need CRLF, also inside GitHub ZIP downloads
+*.bat -text
