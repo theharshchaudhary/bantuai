@@ -193,6 +193,8 @@ class Agent:
             facts=block,
             tone=TONES.get(getattr(self.settings, "tone", "warm"), TONES["warm"]),
         )
+        # Without this, models guess C:\\Users\\<name> from the user's name.
+        prompt += "\n\nIn file paths, ~ is the user's home folder: ~/Downloads, ~/Documents, ~/Desktop. Never guess a path."
         if getattr(self.registry, "lazy", False):
             prompt += (
                 "\n\nYou start with only a few tools. When a task needs more - files, apps, "

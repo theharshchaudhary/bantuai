@@ -91,6 +91,16 @@ except Exception as e:
 took = time.monotonic() - t0
 check("a miss gives up soon and names what is open", "x - YouTube" in said and took < gui.WINDOW_WAIT_S + 1, (said, took))
 
+print("\n[file paths]")
+from core.agent import Agent
+from core.config import Settings
+from core.memory import Memory
+from platform_desktop.paths import resolve
+
+agent = Agent(None, ToolRegistry(), Memory(Path(tempfile.mkdtemp()) / "m.db"), Settings(username="Someone Else"))
+check("the model is told how to reach the home folder", "~/Downloads" in agent._system())
+check("...and tools understand it", resolve("~/Downloads") == (Path.home() / "Downloads").resolve(), resolve("~/Downloads"))
+
 print("\n[keys are hidden]")
 FAKE = "gsk_" + "A1b2C3d4" * 4
 check("a key in a window title is hidden", redact(f"*{FAKE} - Notepad") == "*[hidden key] - Notepad", redact(FAKE))
