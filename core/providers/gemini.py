@@ -86,6 +86,10 @@ def _classify(exc: Exception) -> ProviderError:
         return AuthError(f"gemini auth: {text}")
     if code in (500, 502, 503, 504) or "UNAVAILABLE" in text or "DEADLINE_EXCEEDED" in text:
         return TransientError(f"gemini transient: {text}")
+    if type(exc).__name__ == "ReadTimeout" or "read operation timed out" in text:
+        # Our own time limit, with no status code. Only a stalled answer counts: failing
+        # to connect means the network is down, and every model would fail the same way.
+        return TransientError(f"gemini was too slow to answer: {text}")
     return ProviderError(f"gemini: {text}")
 
 

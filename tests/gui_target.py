@@ -147,7 +147,10 @@ def main() -> int:
                               int(client[1] + (tl.y() + lst.height()) * ratio)]
         tmp = out.with_suffix(".tmp")
         tmp.write_text(json.dumps(state), encoding="utf-8")
-        tmp.replace(out)
+        try:
+            tmp.replace(out)
+        except PermissionError:
+            pass  # the test is reading it right now; the next tick writes it again
 
     timer = QTimer()
     timer.timeout.connect(dump)

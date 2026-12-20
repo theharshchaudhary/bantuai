@@ -472,6 +472,22 @@ except ProviderError:
     check("a 400 that is not about thinking is still raised", True)
 check("...and the model is not wrongly marked", "gemini-3.5-flash-lite" not in g._no_thinking)
 
+print("\n[gemini: a model that stalls]")
+g = gemini(["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+           reject=lambda m, c: Exception("The read operation timed out") if m == "gemini-3.6-flash" else None)
+try:
+    answer = g.chat([Message.user("x")]).text
+except ProviderError as e:
+    answer = f"raised: {e}"
+check("the next model answers when one is too slow", answer == "from gemini-3.5-flash-lite", answer)
+g = gemini(["gemini-3.6-flash", "gemini-3.5-flash-lite"], reject=lambda m, c: Exception("[Errno 11001] getaddrinfo failed"))
+try:
+    g.chat([Message.user("x")])
+except ProviderError:
+    pass
+check("with no internet it does not try every model in turn", len(g._client.models.requests) == 1,
+      len(g._client.models.requests))
+
 print("\n[gemini: a limited model rests instead of being dropped for the session]")
 PER_MINUTE = Exception("429 RESOURCE_EXHAUSTED. {'error': {'details': [{'violations': [{'quotaId': "
                        "'GenerateRequestsPerMinutePerProjectPerModel-FreeTier'}]}, {'retryDelay': '25s'}]}}")
