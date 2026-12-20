@@ -14,6 +14,7 @@ import logging
 import os
 import queue
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -75,6 +76,12 @@ _SENTENCE_END = re.compile(r"(?<=[.!?।॥])\s+")
 #: a gap after every two words sounds broken.
 _MIN_CHUNK = 40
 
+#: edge-tts sends 24 kHz mono, so playing at that rate leaves resampling to Windows.
+#: Measured 2026-12-20 by recording the output: SDL's default WASAPI driver left a
+#: 9 ms hole every 30 ms through a virtual speaker (FxSound), heard as fan noise.
+#: DirectSound at this rate matched the original exactly; a bigger buffer did not help.
+MIXER = {"frequency": 24000, "size": -16, "channels": 1, "buffer": 2048}
+
 _DONE = object()
 
 
@@ -124,13 +131,26 @@ class Speaker:
         if self._mixer_ready:
             return True
         try:
-            import pygame
-
-            pygame.mixer.init()
+            self._open_mixer()
             self._mixer_ready = True
         except Exception as e:
             log.warning("audio output unavailable: %s", e)
         return self._mixer_ready
+
+    @staticmethod
+    def _open_mixer() -> None:
+        import pygame
+
+        if sys.platform == "win32" and "SDL_AUDIODRIVER" not in os.environ:
+            os.environ["SDL_AUDIODRIVER"] = "directsound"
+            try:
+                pygame.mixer.init(**MIXER)
+                return
+            except pygame.error as e:
+                log.warning("DirectSound unavailable, using the default audio driver: %s", e)
+            finally:
+                del os.environ["SDL_AUDIODRIVER"]
+        pygame.mixer.init(**MIXER)
 
     def _mixer_play(self, path: Path) -> None:
         import pygame

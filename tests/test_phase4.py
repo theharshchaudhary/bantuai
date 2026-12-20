@@ -127,7 +127,7 @@ check("...and the error message lists the real actions",
       "playpause" in run("media_control", action="explode"))
 check("power_action rejects unknown actions", run("power_action", action="explode").startswith("Error"))
 check("focus_window reports a missing window clearly",
-      "no open window matching" in run("focus_window", title="no_such_window_xyz123"))
+      "no open window has" in run("focus_window", title="no_such_window_xyz123"))
 
 
 # --- powershell deny-list ---------------------------------------------------

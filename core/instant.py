@@ -150,6 +150,12 @@ _REMIND_B = re.compile(rf"remind me (?:to|about) (.+) in {_DURATION}", re.I | re
 _COMPOUND = re.compile(r"\b(and|then|also|every|daily|weekly|tomorrow|tonight|today|at \d)\b|[.;\n]", re.I)
 _SEARCH_A = re.compile(r"search (youtube|google) for (.+)", re.I | re.S)
 _SEARCH_B = re.compile(r"search for (.+) on (youtube|google)", re.I | re.S)
+_PLAY_A = re.compile(r"play (.+) (?:on|in|from) youtube", re.I | re.S)
+_PLAY_B = re.compile(r"(?:open|go to) youtube and play (.+)", re.I | re.S)
+#: "play it" and "play a song" name nothing to look for.
+_VAGUE = re.compile(
+    r"(?:it|this|that|these|those|them|something|anything|music|videos?|songs?|(?:a|an|the|some|any|my|this|that)"
+    r" (?:\w+ )?(?:songs?|videos?|music|playlists?|one))", re.I)
 _AGAIN = {"again", "do that again", "once more", "more", "a little more", "a bit more", "keep going"}
 
 
@@ -271,6 +277,12 @@ def match(text: str, assistant: str = "Bantu") -> Command | None:
             site, query = m.group(2), m.group(1)
     if site and query and not re.search(r"\b(and|then)\b", query, re.I):
         return Command("open_url", {"url": _SEARCH[site.lower()] + quote_plus(query.strip())})
+
+    m = _PLAY_B.fullmatch(said) or _PLAY_A.fullmatch(said)
+    if m:
+        query = m.group(1).strip()
+        if not _VAGUE.fullmatch(query) and not re.search(r"\b(and then|then|youtube)\b|[;\n]", query, re.I):
+            return Command("play_youtube", {"query": query})
 
     answer = _arithmetic(re.sub(r"^what's\b", "what is", said, flags=re.I))
     return Command("answer", {"text": answer}) if answer else None

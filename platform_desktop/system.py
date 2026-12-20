@@ -8,16 +8,24 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import logging
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.request
 import webbrowser
 from pathlib import Path
+from urllib.parse import quote_plus
 
+from core.redact import redact
 from core.tools.registry import Tier, ToolError, ToolRegistry
 
 from .paths import human_size, parse_region
+
+log = logging.getLogger("bantu.system")
 
 #: Media virtual-key codes. Spelled out rather than taken from win32con,
 #: which does not define VK_MEDIA_STOP - referencing it crashed every action.
@@ -54,8 +62,32 @@ def _win():
         raise ToolError(f"window control needs pywin32: {e}") from e
 
 
+YOUTUBE_SEARCH = "https://www.youtube.com/results?search_query="
+_VIDEO = re.compile(r'"videoRenderer":\{"videoId":"([\w-]{11})"')
+_VIDEO_TITLE = re.compile(r'"title":\{"runs":\[\{"text":("(?:[^"\\]|\\.)*")')
+
+
+def youtube_results(query: str) -> str:
+    """YouTube's public results page. No key and no account."""
+    request = urllib.request.Request(
+        YOUTUBE_SEARCH + quote_plus(query),
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept-Language": "en"},
+    )
+    with urllib.request.urlopen(request, timeout=8) as response:
+        return response.read(4_000_000).decode("utf-8", "replace")
+
+
+def first_video(page: str) -> tuple[str, str] | None:
+    """(video id, title) of the first real result. Adverts and Shorts use other names."""
+    hit = _VIDEO.search(page)
+    if hit is None:
+        return None
+    title = _VIDEO_TITLE.search(page, hit.end(), hit.end() + 8000)
+    return hit.group(1), json.loads(title.group(1)) if title else "the first result"
+
+
 def register(reg: ToolRegistry) -> None:
-    reg.describe_category("system", "open, close and switch apps and windows; volume and media keys; clipboard; notifications; screenshots; battery, CPU, memory, disk and uptime; lock, sleep, restart, shut down")
+    reg.describe_category("system", "open, close and switch apps and windows; play songs and videos on YouTube; volume and media keys; clipboard; notifications; screenshots; battery, CPU, memory, disk and uptime; lock, sleep, restart, shut down")
 
     # --- apps ---------------------------------------------------------------
 
@@ -169,12 +201,12 @@ def register(reg: ToolRegistry) -> None:
                 owner = psutil.Process(pid).name()
             except Exception:
                 owner = "?"
-            found.append(f"  {title}   [{owner}]")
+            found.append(f"  {redact(title)}   [{owner}]")
 
         win32gui.EnumWindows(collect, None)
         if not found:
             return "No visible windows."
-        active = win32gui.GetWindowText(win32gui.GetForegroundWindow())
+        active = redact(win32gui.GetWindowText(win32gui.GetForegroundWindow()))
         return f"Active: {active}\n\nAll windows:\n" + "\n".join(found[:30])
 
     @reg.register(tier=Tier.AUTO, category="system")
@@ -185,21 +217,12 @@ def register(reg: ToolRegistry) -> None:
             title: Any part of the window's title, case-insensitive.
         """
         win32gui, _, win32con = _win()
-        needle = title.lower().strip()
-        if not needle:
+        if not title.strip():
             raise ToolError("no title given")
-        matches = []
+        from .gui import resolve_window
 
-        def collect(hwnd, _):
-            if win32gui.IsWindowVisible(hwnd):
-                t = win32gui.GetWindowText(hwnd)
-                if t and needle in t.lower():
-                    matches.append((hwnd, t))
-
-        win32gui.EnumWindows(collect, None)
-        if not matches:
-            raise ToolError(f"no open window matching {title!r}. Use list_windows to see them.")
-        hwnd, found = matches[0]
+        w = resolve_window(title)
+        hwnd, found = w.hwnd, redact(w.title)
         try:
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
             win32gui.SetForegroundWindow(hwnd)
@@ -357,6 +380,30 @@ def register(reg: ToolRegistry) -> None:
             clean = "https://" + clean
         webbrowser.open(clean)
         return f"Opened {clean}"
+
+    @reg.register(tier=Tier.AUTO, category="system")
+    def play_youtube(query: str) -> str:
+        """Play a song or video on YouTube: opens the best match, which starts by itself.
+
+        Use this for any request to play something, instead of searching and clicking.
+
+        Args:
+            query: The song, artist or video to look for.
+        """
+        wanted = query.strip()
+        if not wanted:
+            raise ToolError("say what to play")
+        try:
+            found = first_video(youtube_results(wanted))
+        except Exception as e:
+            log.warning("youtube search failed: %s", e)
+            found = None
+        if found is None:
+            webbrowser.open(YOUTUBE_SEARCH + quote_plus(wanted))
+            return f"Could not pick a video, so the YouTube results for {wanted!r} are open instead. Nothing is playing yet."
+        video, title = found
+        webbrowser.open(f"https://www.youtube.com/watch?v={video}")
+        return f"Opened {title!r} on YouTube."
 
     @reg.register(tier=Tier.AUTO, category="system")
     def take_screenshot(path: str = "", region: str = "") -> str:

@@ -78,6 +78,19 @@ longer exist. Found and fixed while getting ready, each covered by a test:
   since a hung app would otherwise hang Bantu. New AUTO tool `list_controls` names icon buttons, which
   saves vision requests. Measured: 0.15s the first time, 0.02s after.
 
+**2026-12-20, first real use by Harsh** (tests in `tests/test_hud_fixes.py`):
+- **The voice sounded like a fan.** SDL's WASAPI driver left a 9 ms hole every 30 ms through FxSound, a virtual
+  speaker. `tts.py` now uses DirectSound at edge-tts's own 24 kHz mono; recorded output matches the original.
+  DirectSound at 44.1 kHz still had gaps and a bigger buffer did not help, so do not change either alone.
+- **The panel opened below the screen.** Qt rounded 150% scaling to 200%, leaving 684 px. Scaling is now
+  PassThrough, and `ui/placement.py` keeps the panel on screen: above the orb, else below, else beside.
+- **"Play X on YouTube" used all 12 steps and failed.** Tool `play_youtube` opens the first result directly,
+  also as an instant command. YouTube's order varies between requests, so the version picked can differ.
+- **Windows are retitled while a page loads**, so `resolve_window` waits up to 2 s and matches site names.
+- **A key pasted in Notepad reached the model through its window title.** `core/redact.py` hides key shapes in
+  window titles and the log.
+- Warnings and crashes go to `%APPDATA%\BantuAI\bantu.log` (`core/logfile.py`); pythonw discards the console.
+
 **Now: readiness work before packaging** (Harsh, 2026-09-17, chose all four): stress test first
 (**done**, see "Stress test"), then trust (correct and robust), feel (faster, streamed replies,
 past chats, new-chat button), and more abilities (image generation if Pollinations.ai is really
@@ -122,6 +135,7 @@ gists state no license, so no code is copied:
 main.py                 entry point
 core/                   PORTABLE — no desktop imports allowed
   agent.py              the tool-calling loop (max 12 turns)
+  logfile.py, redact.py local log of warnings and crashes; hides API keys
   instant.py            exact everyday phrases answered with no model request
   memory.py             SQLite + FTS5 conversation and fact storage
   records.py            commitments, decisions, action items, tasks, notes, people
@@ -155,7 +169,7 @@ Run it:
 
 Only one instance runs at a time (a `QLockFile` in `%APPDATA%\BantuAI`).
 
-**78 tools**, but **only the core group is sent up front** — see "Tools on demand". `/tools` lists
+**79 tools**, but **only the core group is sent up front** — see "Tools on demand". `/tools` lists
 all of them with their tier:
 - **core** (5, portable): `get_datetime`, `remember`, `recall`, `forget`, `search_history`
 - **screen** (3): `read_screen`, `find_on_screen` (Windows OCR), `look_at_screen` (Gemini vision)

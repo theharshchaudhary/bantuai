@@ -48,6 +48,7 @@ from core import events as calendar_tools
 from core import meetings as meeting_tools
 from core.activity import Activity
 from core.instant import Instant
+from core import logfile
 from core.knowledge import Knowledge
 from core.knowledge import register as register_knowledge
 from core.records import Records
@@ -319,10 +320,13 @@ def build(settings: cfg.Settings | None = None) -> tuple[Agent, cfg.Settings]:
 def run_hud() -> int:
     """Launch the floating orb, running first-time setup if it is needed."""
     from PyQt5.QtCore import QCoreApplication, QLockFile, Qt
+    from PyQt5.QtGui import QGuiApplication
     from PyQt5.QtWidgets import QApplication
 
     QCoreApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QCoreApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    # Qt otherwise rounds 150% up to 200%, leaving less screen than the panel needs.
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("Bantu")
     # Closing the panel hides it; Bantu keeps running until quit from the tray.
@@ -385,6 +389,7 @@ HELP = """\
 
 def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    logfile.install(cfg.user_data_dir())
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     if not args and "--cli" not in sys.argv:
         return run_hud()

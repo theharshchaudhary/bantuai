@@ -25,7 +25,8 @@ from core.tools.registry import Tool
 
 from core.meetings import clock as meeting_clock
 
-from .widgets import ASSETS, ChatPanel, Orb, State
+from .placement import keep_inside, panel_position
+from .widgets import ASSETS, SHADOW, ChatPanel, Orb, State
 
 log = logging.getLogger("bantu.ui")
 
@@ -395,19 +396,18 @@ class BantuApp(QObject):
         self.orb.move(screen.right() - self.orb.width() - 28,
                       screen.bottom() - self.orb.height() - 28)
 
+    def _orb_screen(self):
+        """The usable area of the screen the orb is on, taskbar excluded."""
+        screen = QApplication.screenAt(self.orb.frameGeometry().center()) or QApplication.primaryScreen()
+        return screen.availableGeometry()
+
     def _reposition_panel(self) -> None:
+        self.orb.move(keep_inside(self.orb.frameGeometry(), self._orb_screen()))
         if self.panel.isVisible():
             self._show_panel()
 
     def _show_panel(self) -> None:
-        screen = QApplication.primaryScreen().availableGeometry()
-        o = self.orb.frameGeometry()
-        x = min(max(screen.left() + 8, o.center().x() - self.panel.width() // 2),
-                screen.right() - self.panel.width() - 8)
-        y = o.top() - self.panel.height() - 10
-        if y < screen.top() + 8:
-            y = o.bottom() + 10
-        self.panel.move(x, y)
+        self.panel.move(panel_position(self.orb.frameGeometry(), self.panel.size(), self._orb_screen(), SHADOW))
         self.panel.show()
         self.panel.raise_()
         self.panel.activateWindow()

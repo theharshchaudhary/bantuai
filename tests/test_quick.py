@@ -66,6 +66,9 @@ for said, want in {
     "Remind me to call Ram in 2 hours": ("set_reminder", "in 2 hours", "call Ram"),
     "search youtube for laravel tutorial": (
         "open_url", "https://www.youtube.com/results?search_query=laravel+tutorial"),
+    "open youtube and play lagi lagi hindi song": ("play_youtube", "lagi lagi hindi song"),
+    "play Resham Firiri on YouTube": ("play_youtube", "Resham Firiri"),
+    "play salt and pepper on youtube": ("play_youtube", "salt and pepper"),
 }.items():
     got = kind(said)
     check(said, got == want, got)
@@ -77,7 +80,8 @@ for said in (
     "remind me tomorrow to pay rent", "weather in Pokhara tomorrow", "what's the weather in my city",
     "volume 400", "mute the meeting in zoom", "delete it", "stop", "yes", "", "   ", "play some music",
     "next", "back", "again", "close the tab", "shut down", "search google for shoes and buy them",
-    "remind me in 0 minutes to blink", "what is love", "open example",
+    "remind me in 0 minutes to blink", "play it on youtube", "play a song on youtube",
+    "open youtube and play some nice music", "open youtube and play lagi lagi and then lower the volume", "what is love", "open example",
 ):
     check(repr(said), kind(said) is None, kind(said))
 

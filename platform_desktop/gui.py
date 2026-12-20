@@ -36,6 +36,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from core.redact import redact
 from core.tools.registry import Tier, ToolError, ToolRegistry
 
 from . import uia
@@ -162,7 +163,7 @@ def _describe(hwnd: int) -> Window | None:
             proc = psutil.Process(pid).name()
         except (psutil.Error, OSError):
             proc = "?"
-        return Window(hwnd, win32gui.GetWindowText(hwnd), pid, proc, win32gui.GetWindowRect(hwnd))
+        return Window(hwnd, redact(win32gui.GetWindowText(hwnd)), pid, proc, win32gui.GetWindowRect(hwnd))
     except Exception:
         return None
 
@@ -261,6 +262,18 @@ class ForegroundTracker:
 _tracker = ForegroundTracker()
 
 
+#: How long to wait for a named window that is not there yet.
+WINDOW_WAIT_S = 2.0
+_ADDRESS = re.compile(r"(?:https?://)?(?:[\w-]+\.)*?([\w-]{3,})\.(?:com|org|net|io|in|np|co|ai|dev|app)(?:\.\w{2})?(?:/.*)?")
+
+
+def title_needles(title: str) -> list[str]:
+    """What to look for in window titles: the text itself, then a web address's site name."""
+    needle = title.lower().strip()
+    site = _ADDRESS.fullmatch(needle)
+    return [needle, site.group(1)] if site else [needle]
+
+
 def resolve_window(title: str = "") -> Window | None:
     """The window a GUI action should target.
 
@@ -272,13 +285,21 @@ def resolve_window(title: str = "") -> Window | None:
 
     me = os.getpid()
     if title.strip():
-        needle = title.lower().strip()
-        for w in top_level_windows():
-            if w.pid != me and needle in w.title.lower():
-                return w
-        raise ToolError(
-            f"no open window has {title!r} in its title. Call list_windows to see the exact titles."
-        )
+        # A page just opened is retitled as it loads ("youtube.com/results..." becomes
+        # "... - YouTube - Brave"), so a miss gets a moment before it counts.
+        deadline = time.monotonic() + WINDOW_WAIT_S
+        while True:
+            others = [w for w in top_level_windows() if w.pid != me]
+            for needle in title_needles(title):
+                for w in others:
+                    if needle in w.title.lower():
+                        return w
+            if time.monotonic() >= deadline:
+                break
+            _check_stop()
+            time.sleep(0.15)
+        names = "; ".join(dict.fromkeys(w.title[:70] for w in others[:8]))
+        raise ToolError(f"no open window has {title!r} in its title. Open windows: {names or 'none'}.")
 
     fg = _describe(win32gui.GetForegroundWindow())
     if fg and fg.pid != me:
