@@ -382,6 +382,7 @@ class ChatPanel(QWidget):
 
     submitted = pyqtSignal(str)
     listen_requested = pyqtSignal()
+    stop_requested = pyqtSignal()
     settings_requested = pyqtSignal()
     record_requested = pyqtSignal()
     new_chat_requested = pyqtSignal()
@@ -499,6 +500,21 @@ class ChatPanel(QWidget):
         )
         self.mic.clicked.connect(self.listen_requested.emit)
         row.addWidget(self.mic)
+
+        # Takes the microphone's place while Bantu is working.
+        self.stop = QPushButton()
+        self.stop.setFixedSize(36, 36)
+        self.stop.setCursor(Qt.PointingHandCursor)
+        self.stop.setToolTip("Stop (or press Esc twice in any app)")
+        self.stop.setIcon(glyph("stop", INK))
+        self.stop.setIconSize(QSize(18, 18))
+        self.stop.setStyleSheet(
+            f"QPushButton{{background:{SURFACE_2};border:1px solid {RULE};border-radius:8px;}}"
+            f"QPushButton:hover{{border-color:{RECORD_RED};}}"
+        )
+        self.stop.clicked.connect(self.stop_requested.emit)
+        self.stop.hide()
+        row.addWidget(self.stop)
         root.addLayout(row)
 
     # --- content ------------------------------------------------------------
@@ -553,7 +569,9 @@ class ChatPanel(QWidget):
 
     def set_busy(self, busy: bool) -> None:
         self.entry.setEnabled(not busy)
-        self.mic.setEnabled(not busy)
+        self.mic.setVisible(not busy)
+        self.stop.setVisible(busy)
+        self.stop.setEnabled(busy)
         # Switching chats mid-request would file the reply under the wrong one.
         self.new_chat.setEnabled(not busy)
         self.history.setEnabled(not busy)

@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import re
+import threading
 import typing
 from dataclasses import dataclass, field
 from enum import Enum
@@ -166,6 +167,9 @@ class ToolRegistry:
     _task_no: int = 0
     #: Records what was approved, declined, blocked or failed. See core/activity.py.
     audit: AuditFn | None = None
+    #: Set when the user presses stop. No tool starts while it is set, and tools that
+    #: take a while (typing, waiting, PowerShell) check it as they go.
+    stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def register(
         self,
@@ -344,6 +348,9 @@ class ToolRegistry:
         if tool is None:
             return f"Error: no tool named {call.name!r}. Available: {', '.join(sorted(self.tools))}", None
 
+        if self.stop.is_set():
+            return f"Not run: the user pressed stop before {tool.name} started.", None
+
         if self.lazy:
             # Using a tool keeps its group loaded. A provider that does not
             # validate calls server-side can reach an unloaded tool directly;
@@ -372,6 +379,8 @@ class ToolRegistry:
                     return declined, "declined"
             except Rejected:
                 return declined, "declined"
+            if self.stop.is_set():  # pressed while the question was on screen
+                return f"Not run: the user pressed stop before {tool.name} started.", "declined"
 
         try:
             bound = self._coerce(tool, call.arguments)

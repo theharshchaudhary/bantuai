@@ -154,6 +154,13 @@ try:
     check("scrolling up moves it back", settle(lambda s: s.get("scroll", 0) < after_down),
           f"{after_down}->{state().get('scroll')}")
 
+    section("instant commands")
+    before = state().get("scroll", 0)
+    out = gui.quick_scroll("down", 3)
+    check("the instant scroll moves the list", settle(lambda s: s.get("scroll", 0) > before), out)
+    run("click_text", text="Gear settings", window="Bantu GUI Test")
+    check("an icon button with no text is clicked by name", settle(lambda s: s.get("gear") == 1), state().get("gear"))
+
     section("waiting")
     run("click_text", text="Show later", window="Bantu GUI Test")
     t0 = time.time()

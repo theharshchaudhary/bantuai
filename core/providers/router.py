@@ -132,7 +132,9 @@ class ProviderRouter:
         max_output_tokens: int = 2048,
         needs_vision: bool = False,
         on_wait: WaitFn | None = None,
+        stop: threading.Event | None = None,
     ) -> LLMResponse:
+        """`stop` ends a wait for a free limit early, for this request only."""
         waits = 0
         while True:
             try:
@@ -145,8 +147,21 @@ class ProviderRouter:
                 log.info("waiting %.0fs for %s rather than failing over", w.seconds, w.provider)
                 if on_wait:
                     on_wait(w.provider, w.seconds)
-                if self._interrupted.wait(w.seconds + WAIT_SLACK_S):
+                if self._pause(w.seconds + WAIT_SLACK_S, stop):
                     raise ProviderError("stopped while waiting for a free limit") from None
+
+    def _pause(self, seconds: float, stop: threading.Event | None) -> bool:
+        """Sleep. True when the app is quitting or the user pressed stop."""
+        if stop is None:
+            return self._interrupted.wait(seconds)
+        deadline = time.monotonic() + seconds
+        while not stop.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            if self._interrupted.wait(min(left, 0.1)):
+                return True
+        return True
 
     def _attempt(
         self,

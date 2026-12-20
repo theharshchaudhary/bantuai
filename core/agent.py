@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
+from .instant import Instant
 from .memory import Memory, estimate_text_tokens
 from .providers.base import (
     AllProvidersFailed,
@@ -130,7 +131,7 @@ left. Say they can ask you to continue."""
 class Event:
     """Something worth showing in the UI as the agent works."""
 
-    kind: str  # thinking | waiting | tool_start | tool_end | text | error | declined
+    kind: str  # thinking | waiting | tool_start | tool_end | text | error | declined | stopped
     text: str = ""
     tool: str = ""
     arguments: dict[str, Any] = field(default_factory=dict)
@@ -163,6 +164,8 @@ class Agent:
     settings: Any
     on_event: EventFn | None = None
     confirm: ConfirmFn | None = None
+    #: Answers simple, exact commands without a model. None sends everything to the model.
+    instant: Instant | None = None
     #: Tools the user said no to during the current request.
     _declined: list[str] = field(default_factory=list, init=False, repr=False)
 
@@ -200,9 +203,56 @@ class Agent:
 
     def run(self, user_text: str, images: Iterable[Image] | None = None) -> AgentResult:
         """Handle one user request start to finish."""
+        try:
+            return self._run(user_text, images)
+        finally:
+            self.registry.stop.clear()  # a stop ends this request, not the next one
+
+    def stop(self) -> None:
+        """End the current request as soon as possible. Safe from any thread."""
+        self.registry.stop.set()
+
+    @property
+    def _stopping(self) -> bool:
+        return self.registry.stop.is_set()
+
+    def _stopped(self, ran: list[tuple[str, str]], turns: int) -> AgentResult:
+        """What to say after a stop: plainly, and honest about what had already happened."""
+        done = [name for name, result in ran if not result.startswith(("Error", "Not run"))]
+        cut = [result[len("Error: "):] for _, result in ran if result.startswith("Error: stopped")]
+        text = "Stopped."
+        if done:
+            text += f" Already done: {', '.join(dict.fromkeys(done))}."
+        if cut:
+            text += f" {cut[-1][0].upper()}{cut[-1][1:]}"
+        self.memory.append(Message.assistant(text))
+        self._emit("stopped", text=text)
+        return AgentResult(text, turns, len(ran), stopped_early=True)
+
+    def _run_instant(self, user_text: str) -> AgentResult | None:
+        """Handle an exact everyday command with no model call, or None."""
+        command = self.instant.match(user_text) if self.instant else None
+        if command is None:
+            return None
+        self._emit("tool_start", tool=command.action, arguments=dict(command.args))
+        outcome = self.instant.run(command)
+        self._emit("tool_end", tool=command.action, arguments=dict(command.args),
+                   result=outcome.text if outcome else "Could not do it directly, asking the AI.")
+        if outcome is None:
+            return None
+        self.memory.append(Message.user(user_text))
+        self.memory.append(Message.assistant(outcome.text))
+        self._emit("text", text=outcome.text)
+        return AgentResult(outcome.text, 0, 1, provider="instant")
+
+    def _run(self, user_text: str, images: Iterable[Image] | None) -> AgentResult:
         images = list(images or [])
         self.registry.new_task()  # per-task approvals never leak between requests
         self._declined = []
+        if not images:
+            quick = self._run_instant(user_text)
+            if quick is not None:
+                return quick
         self.memory.append(Message.user(user_text, images))
 
         system = self._system() + "\n\n" + language_hint(user_text)
@@ -211,10 +261,12 @@ class Agent:
         temp = float(getattr(self.settings, "temperature", 0.7))
 
         total_calls = 0
-        ran: list[str] = []
+        ran: list[tuple[str, str]] = []  # (tool, result)
         recoveries = 0
 
         for turn in range(max_turns):
+            if self._stopping:
+                return self._stopped(ran, turn)
             # Recomputed every turn: load_tools changes what is available mid-task.
             specs = self.registry.specs()
             history = self._history(system, specs)
@@ -238,6 +290,7 @@ class Agent:
                     max_output_tokens=budget,
                     needs_vision=needs_vision,
                     on_wait=self._waiting,
+                    stop=self.registry.stop,
                 )
             except ToolNotLoaded as e:
                 tool = self.registry.tools.get(e.tool_name)
@@ -262,13 +315,19 @@ class Agent:
                 self._emit("error", text=str(e))
                 return AgentResult(f"Something went wrong: {e}", turn, total_calls, stopped_early=True)
             except AllProvidersFailed as e:
+                if self._stopping:
+                    return self._stopped(ran, turn)
                 msg = self._explain(e)
                 self._emit("error", text=msg)
                 return AgentResult(msg, turn, total_calls, stopped_early=True)
             except ProviderError as e:
+                if self._stopping:
+                    return self._stopped(ran, turn)
                 self._emit("error", text=str(e))
                 return AgentResult(f"Something went wrong: {e}", turn, total_calls, stopped_early=True)
 
+            if self._stopping:  # pressed while the model was answering: its plan is dropped
+                return self._stopped(ran, turn)
             self.memory.append(Message.assistant(resp.text or None, resp.tool_calls))
 
             if not resp.wants_tools:
@@ -283,16 +342,17 @@ class Agent:
                     self.memory.append(Message.tool_result(call, SKIPPED_AFTER_DECLINE))
                     continue
                 total_calls += 1
-                ran.append(call.name)
-                self._run_one(call)
+                ran.append((call.name, self._run_one(call)))
 
+            if self._stopping:
+                return self._stopped(ran, turn + 1)
             if self._declined:
                 return self._finish_after_decline(system, temp, budget, turn + 1, total_calls)
 
         # Ran out of turns. Say so rather than pretending the task finished. The
         # last response held only tool calls, so it has no words to show: ask for
         # a summary, with no tools, so it cannot become a thirteenth step.
-        done = ", ".join(dict.fromkeys(ran)) or "nothing"
+        done = ", ".join(dict.fromkeys(name for name, _ in ran)) or "nothing"
         text, provider, model = self._closing_reply(
             system + AFTER_TURN_CAP.format(user=self._user),
             fallback=f"I stopped after {max_turns} steps without finishing. So far I ran: {done}.",
@@ -312,12 +372,13 @@ class Agent:
     def _waiting(self, provider: str, seconds: float) -> None:
         self._emit("waiting", text=f"{provider} free limit", seconds=seconds)
 
-    def _run_one(self, call: ToolCall) -> None:
+    def _run_one(self, call: ToolCall) -> str:
         tool = self.registry.tools.get(call.name)
         self._emit("tool_start", tool=call.name, arguments=call.arguments)
         result = self.registry.execute(call, confirm=self._confirm_for(tool))
         self._emit("tool_end", tool=call.name, arguments=call.arguments, result=result)
         self.memory.append(Message.tool_result(call, result))
+        return result
 
     def _confirm_for(self, tool: Tool | None) -> ConfirmFn | None:
         if tool is None or tool.tier is not Tier.CONFIRM:
@@ -372,6 +433,7 @@ class Agent:
                 temperature=temp,
                 max_output_tokens=budget,
                 on_wait=self._waiting,
+                stop=self.registry.stop,
             )
             text, provider, model = clean_reply(resp.text), resp.provider, resp.model
         except ProviderError as e:

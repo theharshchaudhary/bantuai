@@ -16,7 +16,8 @@ Video walkthroughs: [Techy Guy on YouTube](https://www.youtube.com/@TechyGuynp)
 | Voice | Listens and talks back in English, Hindi and Nepali. Speak again to interrupt it |
 | Files | Search, read PDF, Word and Excel, write, move, organise, zip |
 | Apps and system | Open and close apps, volume, media keys, clipboard, screenshots, lock, shut down |
-| Screen | Read or describe what is on screen, then click, type and scroll in any app |
+| Screen | Read or describe what is on screen, then click buttons and icons, type and scroll in any app |
+| Instant commands | "Scroll down", "volume 40", "open YouTube", "remind me in 30 minutes to drink water" and simple sums run at once, with no AI request |
 | Web | Search, news, read pages, control a browser, download files |
 | Memory | Remembers facts, tasks, promises and people, and answers from documents you give it |
 | Daily help | Reminders, weather, calendar, and a short "brief me" summary |
@@ -51,6 +52,7 @@ py -3.11 -m venv .venv
 ## Use it
 
 - Click the floating orb to type, or press **Ctrl+Alt+Space** anywhere to speak.
+- **Press Esc twice in any app to stop Bantu**, or click the stop button in the panel. A meeting recording keeps going.
 - Right-click the tray icon for settings, meeting notes and quit.
 - `main.py --cli` runs it in a terminal. `main.py "your question"` answers once and exits.
 
@@ -70,6 +72,7 @@ Try these:
 | "free limit reached" | Groq's free plan limits each minute. Bantu waits and carries on by itself |
 | Install fails on `winsdk` | You are on Python 3.13 or newer. Install 3.11 or 3.12, delete the `.venv` folder and run `start.bat` again |
 | Bantu stops talking | The voice service changed. Run `.venv\Scripts\python -m pip install -U edge-tts` |
+| Esc twice does nothing | Windows hides keys from Bantu while an app running as administrator is in front. Click another window first, or use the stop button |
 | Spoken Nepali is misheard | Speech recognition is weak for Nepali. Type it instead |
 
 ## How it works
@@ -84,6 +87,8 @@ tests/              run any file on its own, e.g. python tests/test_phase3.py
 ```
 
 The AI model is given a list of tools and picks which to call. Bantu runs the tool, returns the result, and repeats until the task is done. Each tool is marked **automatic** or **ask first** in code, so the model cannot skip the question. If Groq reaches its limit, Bantu switches model or moves to Gemini.
+
+Short everyday commands skip the AI completely. `core/instant.py` lists the exact phrases; anything else goes to the model.
 
 To add a tool, write a Python function with a docstring and register it, as in `core/tools/builtin.py`.
 

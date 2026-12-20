@@ -70,6 +70,29 @@ def hotkey_label(combo: str) -> str:
     return "+".join(part.capitalize() for part in combo.split("+"))
 
 
+class DoublePress:
+    """Spots one key pressed twice quickly. Holding it down counts once, not many times."""
+
+    WITHIN_S = 0.8
+
+    def __init__(self) -> None:
+        self._last = -1e9
+        self._held = False
+
+    def event(self, down: bool, at: float) -> bool:
+        if not down:
+            self._held = False
+            return False
+        if self._held:
+            return False
+        self._held = True
+        if at - self._last <= self.WITHIN_S:
+            self._last = -1e9
+            return True
+        self._last = at
+        return False
+
+
 class Worker(QObject):
     """Runs one agent request at a time, off the UI thread."""
 
@@ -98,12 +121,15 @@ class Worker(QObject):
 
     def _confirm(self, tool: Tool, args: dict[str, Any]) -> bool:
         """Called on the worker thread; answered on the UI thread."""
-        if self._closing:
-            return False
         self._answered.clear()
         self._answer = None
+        # Checked after clearing: a stop from here on sets the event again and is seen.
+        if self._closing or self._stopping:
+            return False
         self.confirm_needed.emit(tool.name, dict(args))
         self._answered.wait()
+        if self._stopping:
+            return False
         if self._answer == "all":
             self.agent.registry.allow_for_task(tool.name)
             return True
@@ -111,6 +137,15 @@ class Worker(QObject):
 
     def answer(self, value: str) -> None:
         self._answer = value
+        self._answered.set()
+
+    @property
+    def _stopping(self) -> bool:
+        return self.agent.registry.stop.is_set()
+
+    def stop(self) -> None:
+        """End the current request. Called from the UI or the keyboard thread."""
+        self.agent.stop()
         self._answered.set()
 
     def close(self) -> None:
@@ -136,11 +171,11 @@ class Worker(QObject):
             self.speaker.stop()          # barge-in: never talk over the user
         try:
             self.listening.emit()
-            text = self.listener.listen()
+            text = self.listener.listen(stop_event=self.agent.registry.stop)
         except Exception as e:
             self.finished.emit(f"Microphone problem: {e}" if not str(e).startswith("I'm ") else str(e))
             return
-        if not text.strip():
+        if self._stopping or not text.strip():
             self.finished.emit("")
             return
         self.heard.emit(text)
@@ -153,6 +188,7 @@ class BantuApp(QObject):
     _run_text = pyqtSignal(str)
     _run_voice = pyqtSignal()
     _hotkey_pressed = pyqtSignal()
+    _stop_pressed = pyqtSignal()
     _step_aside_signal = pyqtSignal()
     announced = pyqtSignal(str, str)
     #: From any thread: meeting progress ("writing the meeting summary") and the finished summary.
@@ -189,6 +225,10 @@ class BantuApp(QObject):
         self.busy = False
         self.hotkey = getattr(settings, "hotkey", "ctrl+alt+space")
         self.hotkey_installed = False
+        self._escape = DoublePress()
+        self._escape_hook: Any = None
+        self._stop_asked = False
+        self._confirm_bar: Any = None
 
         self.orb = Orb()
         self.panel = ChatPanel(hotkey_label(self.hotkey))
@@ -214,6 +254,8 @@ class BantuApp(QObject):
         self.orb.dragged.connect(self._reposition_panel)
         self.panel.submitted.connect(self.ask)
         self.panel.listen_requested.connect(self.listen)
+        self.panel.stop_requested.connect(self.stop)
+        self._stop_pressed.connect(self._on_stop)
         self.panel.closed.connect(self.panel.hide)
         self.panel.settings_requested.connect(self.open_settings)
         self.panel.new_chat_requested.connect(self.new_chat)
@@ -388,7 +430,7 @@ class BantuApp(QObject):
     def ask(self, text: str) -> None:
         if not text.strip() or self.busy:
             return
-        self.busy = True
+        self._begin()
         if self.speaker:
             self.speaker.stop()
         self.panel.add_message(text, "user")
@@ -399,15 +441,53 @@ class BantuApp(QObject):
     def listen(self) -> None:
         if self.busy:
             return
-        self.busy = True
+        self._begin()
         if not self.panel.isVisible():
             self._show_panel()
         self.panel.set_busy(True)
         self._run_voice.emit()
 
+    def _begin(self) -> None:
+        self.agent.registry.stop.clear()
+        self._stop_asked = False
+        self.busy = True
+
+    def stop(self) -> None:
+        """Stop what Bantu is doing or saying. Safe from any thread.
+
+        The signal the tools watch is set here and now, not on the UI thread,
+        which may itself be waiting. A meeting recording is left running.
+        """
+        if self.busy:
+            self.worker.stop()
+        self._stop_pressed.emit()
+
+    def _on_stop(self) -> None:
+        if self.speaker:
+            self.speaker.stop()
+        if not self.busy:
+            return
+        self._stop_asked = True
+        self._wait_timer.stop()
+        if self._confirm_bar is not None:
+            self._confirm_bar.setEnabled(False)
+            self._confirm_bar.hide()
+            self._confirm_bar = None
+        self.panel.stop.setEnabled(False)
+        self.panel.set_status("stopping…")
+
+    def _on_escape(self, event: Any) -> None:
+        """Every Esc press and release in any app, on the keyboard library's thread."""
+        if self._gui is not None and self._gui.own_escape():
+            return
+        if self._escape.event(event.event_type == "down", time.monotonic()):
+            self.stop()
+
     # --- agent events (UI thread) -------------------------------------------
 
     def _on_event(self, ev: Event) -> None:
+        if self._stop_asked and ev.kind in ("thinking", "waiting", "tool_start"):
+            return  # queued before the stop reached the worker
         if ev.kind != "waiting":
             self._wait_timer.stop()
         if ev.kind == "waiting":
@@ -446,14 +526,17 @@ class BantuApp(QObject):
         return None
 
     def _on_confirm(self, tool_name: str, args: dict) -> None:
+        if self._stop_asked:
+            return  # already answered by the stop
         if not self.panel.isVisible():
             self._show_panel()
         self._set_state(State.IDLE, "waiting for you")
-        bar = self.panel.add_confirm(tool_name, args)
+        bar = self._confirm_bar = self.panel.add_confirm(tool_name, args)
 
         def answered(value: str) -> None:
             bar.setEnabled(False)
             bar.hide()
+            self._confirm_bar = None
             self._set_state(State.THINKING, "thinking…")
             self.worker.answer(value)
 
@@ -478,6 +561,7 @@ class BantuApp(QObject):
 
     def _on_finished(self, text: str) -> None:
         self.busy = False
+        self.agent.registry.stop.clear()
         self._wait_timer.stop()
         if self._stepped_aside:
             # Come back once the work on screen is done, to show the result.
@@ -487,12 +571,12 @@ class BantuApp(QObject):
         self.panel.set_busy(False)
         if text:
             self.panel.add_message(text, "assistant")
-            if self.speaker and getattr(self.settings, "voice_enabled", True):
+            if self.speaker and not self._stop_asked and getattr(self.settings, "voice_enabled", True):
                 self._set_state(State.SPEAKING, "speaking…")
                 self.speaker.speak(text)
                 QTimer.singleShot(400, self._settle)
                 return
-        elif self.orb.state is State.LISTENING:
+        elif self.orb.state is State.LISTENING and not self._stop_asked:
             self.panel.set_status("nothing heard")
         self._settle()
 
@@ -736,6 +820,8 @@ class BantuApp(QObject):
             keyboard.add_hotkey(self.hotkey, self._hotkey_pressed.emit)
             self.hotkey_installed = True
             log.info("global hotkey %s installed", self.hotkey)
+            if self._escape_hook is None:
+                self._escape_hook = keyboard.hook_key("esc", self._on_escape)
         except Exception as e:
             log.warning("global hotkey unavailable (%s); use the tray or the orb", e)
 
@@ -751,6 +837,12 @@ class BantuApp(QObject):
                 keyboard.remove_hotkey(self.hotkey)
             except Exception:
                 pass
+        if self._escape_hook is not None:
+            try:
+                self._escape_hook()  # the library returns a function that removes the hook
+            except Exception:
+                pass
+            self._escape_hook = None
         if self._gui is not None:
             self._gui.remove_before_action(self._step_aside)
         self._wait_timer.stop()
@@ -761,6 +853,7 @@ class BantuApp(QObject):
         router = getattr(self.agent, "router", None)
         if hasattr(router, "interrupt"):
             router.interrupt()   # a free-limit wait would otherwise outlast the thread join
+        self.worker.stop()       # end whatever is running
         self.worker.close()      # a pending confirmation would otherwise hang the thread
         if self.speaker:
             self.speaker.shutdown()

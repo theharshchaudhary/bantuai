@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import time
 
 from core.tools.registry import Tier, ToolError, ToolRegistry
 
@@ -59,6 +60,22 @@ def check_command(command: str) -> None:
             )
 
 
+def _kill_tree(pid: int) -> None:
+    """End a command and anything it started."""
+    import psutil
+
+    try:
+        parent = psutil.Process(pid)
+        family = parent.children(recursive=True) + [parent]
+    except psutil.Error:
+        return
+    for p in family:
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
+
+
 def register(reg: ToolRegistry, default_timeout: int = 60) -> None:
     reg.describe_category("shell", "run a PowerShell command - only when no other group has a tool for the job")
 
@@ -84,28 +101,41 @@ def register(reg: ToolRegistry, default_timeout: int = 60) -> None:
         limit = max(1, min(limit, 300))
 
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 [
                     "powershell", "-NoProfile", "-NonInteractive",
                     "-ExecutionPolicy", "Bypass", "-Command", command,
                 ],
-                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=limit,
-                check=False,
             )
-        except subprocess.TimeoutExpired:
-            raise ToolError(
-                f"the command was still running after {limit}s and was stopped. "
-                f"It may have been waiting for input — PowerShell runs here with no console."
-            ) from None
         except FileNotFoundError as e:
             raise ToolError(f"PowerShell is not available: {e}") from e
 
-        out = (proc.stdout or "").strip()
-        err = (proc.stderr or "").strip()
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                stdout, stderr = proc.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                stopped = reg.stop.is_set()
+                if not stopped and time.monotonic() < deadline:
+                    continue
+                _kill_tree(proc.pid)
+                proc.communicate()
+                if stopped:
+                    raise ToolError("stopped the PowerShell command partway through.") from None
+                raise ToolError(
+                    f"the command was still running after {limit}s and was stopped. "
+                    f"It may have been waiting for input — PowerShell runs here with no console."
+                ) from None
+
+        out = (stdout or "").strip()
+        err = (stderr or "").strip()
 
         parts = []
         if out:

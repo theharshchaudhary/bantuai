@@ -60,6 +60,24 @@ longer exist. Found and fixed while getting ready, each covered by a test:
   nearest real tools and lets the model correct itself, at most twice.
 - `winsdk` has no wheel for Python 3.13+, so `start.bat` accepts only 3.11 and 3.12.
 
+**2026-12-20, stop, instant commands and real controls** (ideas from reading Freefall, MIT; no code copied):
+- **Esc twice, or the panel's stop button, stops everything.** `ToolRegistry.stop` is one `threading.Event`:
+  the registry starts no tool while it is set, the agent drops any plan that arrives after it, a free-limit
+  wait ends, and typing, `wait_for_text`, PowerShell (with its child processes) and the microphone check it
+  as they go. Other tools finish the one call they are in. A question on screen counts as a no. It is set on
+  the keyboard thread, not via the UI thread. Set only while busy; cleared when a request begins and ends.
+  An Esc that Bantu itself presses is ignored (`gui.own_escape`). A model request already sent cannot be
+  recalled, but its answer is discarded. Meeting recordings are left running.
+- **Instant commands** (`core/instant.py`) use no model request. Harsh asked for more of this to save the free
+  limits. The rule that keeps it from becoming an intent router: **the whole sentence must be a listed
+  phrase**, otherwise None and the model gets it. Automatic-tier tools only; a failure also goes to the model.
+  Browser-only keys stay browser-only, because Ctrl+minus deletes cells in Excel.
+- **Controls come from Windows UI Automation first** (`platform_desktop/uia.py`), then OCR. Exact name ->
+  exact OCR text -> partial name -> partial or fuzzy OCR. The mouse still does the click when it can land; a
+  covered or scrolled-away control is pressed directly. All UIA calls run on one thread with a time limit,
+  since a hung app would otherwise hang Bantu. New AUTO tool `list_controls` names icon buttons, which
+  saves vision requests. Measured: 0.15s the first time, 0.02s after.
+
 **Now: readiness work before packaging** (Harsh, 2026-09-17, chose all four): stress test first
 (**done**, see "Stress test"), then trust (correct and robust), feel (faster, streamed replies,
 past chats, new-chat button), and more abilities (image generation if Pollinations.ai is really
@@ -104,6 +122,7 @@ gists state no license, so no code is copied:
 main.py                 entry point
 core/                   PORTABLE — no desktop imports allowed
   agent.py              the tool-calling loop (max 12 turns)
+  instant.py            exact everyday phrases answered with no model request
   memory.py             SQLite + FTS5 conversation and fact storage
   records.py            commitments, decisions, action items, tasks, notes, people
   knowledge.py          the knowledge folder: index, poll, search tools
@@ -116,13 +135,14 @@ core/                   PORTABLE — no desktop imports allowed
   providers/            base.py, gemini.py, groq.py, router.py
   tools/registry.py     @tool decorator -> JSON schema from type hints
 platform_desktop/       Windows tools, registered INTO core
-  files.py system.py web.py shell.py ocr.py gui.py recorder.py (meeting audio: mic + loopback)
+  files.py system.py web.py shell.py ocr.py gui.py uia.py recorder.py (meeting audio: mic + loopback)
 voice/                  stt.py, tts.py
 ui/                     widgets.py (orb, panel, chips, confirm bar), app.py (worker thread, tray, hotkey),
                         onboarding.py (first-run setup), settings_dialog.py, setup_parts.py (shared)
 ```
 
-One loop handles everything. **No intent routing** — the model reads the tool list and decides.
+One loop handles everything. **No intent routing** — the model reads the tool list and decides. The one
+exception is `core/instant.py`, for whole sentences that match a fixed list exactly.
 The old `Backend/Model.py` Cohere router is now retired.
 
 Run it:
@@ -135,7 +155,7 @@ Run it:
 
 Only one instance runs at a time (a `QLockFile` in `%APPDATA%\BantuAI`).
 
-**77 tools**, but **only the core group is sent up front** — see "Tools on demand". `/tools` lists
+**78 tools**, but **only the core group is sent up front** — see "Tools on demand". `/tools` lists
 all of them with their tier:
 - **core** (5, portable): `get_datetime`, `remember`, `recall`, `forget`, `search_history`
 - **screen** (3): `read_screen`, `find_on_screen` (Windows OCR), `look_at_screen` (Gemini vision)
@@ -149,7 +169,7 @@ all of them with their tier:
 - **shell** (1): `run_powershell` — always CONFIRM, with a deny-list backstop.
 - **web** (8): `web_search`, `search_news`, `fetch_page`, `browser_open`, `browser_read` are AUTO;
   `download_file`, `browser_click`, `browser_type` confirm — a click can submit or purchase.
-- **gui** (7): `click_text`, `click_at`, `type_text`, `press_keys` confirm; `scroll`,
+- **gui** (8): `click_text`, `click_at`, `type_text`, `press_keys` confirm; `list_controls`, `scroll`,
   `wait_for_text`, `locate_on_screen` are AUTO. Drives **any** app, including ones with no API.
 - **notes** (4, portable, `core/tools/notes.py`): `note`, `find_notes`, `update_note` are AUTO;
   `delete_note` confirms. See "Structured memory".

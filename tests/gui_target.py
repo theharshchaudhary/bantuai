@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,11 +20,13 @@ ctypes.windll.shcore.SetProcessDpiAwareness(2)
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtGui import QColor, QPainter
 from PyQt5.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
+    QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
     QVBoxLayout, QWidget,
 )
 
 TITLE = "Bantu GUI Test 8431"
+#: Stay behind other windows and never take focus, for tests that need no mouse.
+QUIET = bool(os.environ.get("BANTU_TEST_QUIET"))
 
 
 class Dot(QWidget):
@@ -49,7 +52,7 @@ def main() -> int:
     w.setStyleSheet("QWidget{font-size:15px;} QPushButton{padding:6px 14px;}")
 
     state = {"launch": 0, "dup": [0, 0], "text": "", "scroll": 0, "later": False,
-             "dot_center": None, "list_rect": None}
+             "dot_center": None, "list_rect": None, "gear": 0, "gear_center": None, "dialog": False}
 
     root = QVBoxLayout(w)
     row = QHBoxLayout()
@@ -61,6 +64,33 @@ def main() -> int:
         b.clicked.connect(lambda _c=False, i=i: state["dup"].__setitem__(i, state["dup"][i] + 1))
         row.addWidget(b)
     root.addLayout(row)
+
+    extra = QHBoxLayout()
+    gear = QPushButton()  # an icon button: nothing on it to read, only a name for screen readers
+    gear.setAccessibleName("Gear settings")
+    gear.setFixedSize(40, 32)
+    gear.clicked.connect(lambda: state.__setitem__("gear", state["gear"] + 1))
+    extra.addWidget(gear)
+    greyed = QPushButton("Not yet")
+    greyed.setEnabled(False)
+    extra.addWidget(greyed)
+
+    def open_dialog():
+        dialog = QDialog(w)
+        dialog.setWindowTitle("Test dialog")
+        dialog.setAttribute(Qt.WA_ShowWithoutActivating, QUIET)
+        yes = QPushButton("Confirm it")
+        yes.clicked.connect(dialog.accept)
+        QVBoxLayout(dialog).addWidget(yes)
+        state["dialog"] = True
+        dialog.exec_()
+        state["dialog"] = False
+
+    opener = QPushButton("Open dialog")
+    opener.clicked.connect(open_dialog)
+    extra.addWidget(opener)
+    extra.addStretch(1)
+    root.addLayout(extra)
 
     edit = QLineEdit()
     edit.setPlaceholderText("Type here please")
@@ -91,9 +121,13 @@ def main() -> int:
 
     w.resize(560, 520)
     w.move(160, 120)
+    if QUIET:
+        w.setAttribute(Qt.WA_ShowWithoutActivating)
+        w.setWindowFlag(Qt.WindowStaysOnBottomHint)
     w.show()
-    w.raise_()
-    w.activateWindow()
+    if not QUIET:
+        w.raise_()
+        w.activateWindow()
 
     def dump():
         # Report physical screen geometry via win32 so it matches the tools' space.
@@ -105,6 +139,8 @@ def main() -> int:
         c = dot.mapTo(w, dot.rect().center())
         client = win32gui.ClientToScreen(hwnd, (0, 0))
         state["dot_center"] = [int(client[0] + c.x() * ratio), int(client[1] + c.y() * ratio)]
+        g = gear.mapTo(w, gear.rect().center())
+        state["gear_center"] = [int(client[0] + g.x() * ratio), int(client[1] + g.y() * ratio)]
         tl = lst.mapTo(w, lst.rect().topLeft())
         state["list_rect"] = [int(client[0] + tl.x() * ratio), int(client[1] + tl.y() * ratio),
                               int(client[0] + (tl.x() + lst.width()) * ratio),

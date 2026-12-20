@@ -234,7 +234,7 @@ class Listener:
             device=self.device, threshold=threshold,
             on_start=on_start, stop_event=stop_event,
         )
-        if not wav:
+        if not wav or (stop_event is not None and stop_event.is_set()):
             return ""
 
         key = self._get_key("groq")

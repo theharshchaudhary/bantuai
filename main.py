@@ -47,6 +47,7 @@ from core import weather as weather_tools
 from core import events as calendar_tools
 from core import meetings as meeting_tools
 from core.activity import Activity
+from core.instant import Instant
 from core.knowledge import Knowledge
 from core.knowledge import register as register_knowledge
 from core.records import Records
@@ -182,6 +183,7 @@ def build(settings: cfg.Settings | None = None) -> tuple[Agent, cfg.Settings]:
     # all of them fit only ~2 agent turns a minute into Groq's free token cap.
     _REGISTRY.enable_lazy_loading(base={"core"})
 
+    quick_key = quick_scroll = None
     # Windows-only tools are registered INTO the portable core, never imported by it.
     if sys.platform == "win32":
         try:
@@ -224,6 +226,7 @@ def build(settings: cfg.Settings | None = None) -> tuple[Agent, cfg.Settings]:
             from platform_desktop import gui
 
             gui.register(_REGISTRY, router, settings)
+            quick_key, quick_scroll = gui.quick_key, gui.quick_scroll
         except Exception as e:
             logging.getLogger("bantu").warning("GUI control unavailable: %s", e)
 
@@ -308,6 +311,7 @@ def build(settings: cfg.Settings | None = None) -> tuple[Agent, cfg.Settings]:
         settings=settings,
         on_event=make_printer(verbose="-v" in sys.argv),
         confirm=confirm,
+        instant=Instant(_REGISTRY, quick_key, quick_scroll, lambda: settings.assistant_name),
     )
     return agent, settings
 

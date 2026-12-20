@@ -1,9 +1,9 @@
 """GUI control: click, type, press keys and scroll in any application.
 
-Targets are found by reading the screen with Windows OCR, so "click Save" is a
-local lookup plus a mouse move — no model call. Only targets with no text on
-them (icons, sliders) fall back to Gemini vision, which is capped near 120
-calls a day.
+Targets are found by asking Windows which controls the app has (uia.py), then by
+reading the screen with Windows OCR, so "click Save" is a local lookup plus a
+mouse move — no model call. Only targets that neither finds (a picture, an
+unlabelled icon) fall back to Gemini vision, which is capped near 120 calls a day.
 
 Three things make this correct rather than approximately correct:
 
@@ -19,7 +19,8 @@ Three things make this correct rather than approximately correct:
    cannot hit the words "click Save" in Bantu's own chat panel.
 
 Every action that changes state is CONFIRM. A wrong click cannot be undone.
-Moving the mouse into any screen corner aborts (pyautogui's fail-safe).
+Pressing Esc twice stops everything (`_check_stop`), and moving the mouse into
+any screen corner aborts a click (pyautogui's fail-safe).
 """
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ from typing import Any, Callable
 
 from core.tools.registry import Tier, ToolError, ToolRegistry
 
+from . import uia
+
 log = logging.getLogger("bantu.gui")
 
 #: Processes that execute what is typed into them. Typing into one of these
@@ -52,7 +55,22 @@ TERMINALS = {
 #: step out of the way. The HUD registers one that hides its panel.
 _before_action: list[Callable[[], None]] = []
 
+#: The registry's stop signal, set by `register`. Checked before and during input.
+_stop = threading.Event()
+#: Until when an Esc on the keyboard hook may be one Bantu pressed itself.
+_own_escape_until = 0.0
+
 WHEEL_DELTA = 120  # one notch; pyautogui's raw scroll units are 1/120 of a notch
+
+
+def _check_stop() -> None:
+    if _stop.is_set():
+        raise ToolError("stopped before touching the app.")
+
+
+def own_escape() -> bool:
+    """Whether Bantu just pressed Esc for the user, so it must not count as "stop"."""
+    return time.monotonic() < _own_escape_until
 
 
 # --- process setup ----------------------------------------------------------
@@ -575,6 +593,7 @@ def _click(x: int, y: int, button: str, double: bool) -> None:
     if button not in ("left", "right", "middle"):
         raise ToolError("button must be 'left', 'right' or 'middle'")
     _guard_point(x, y)
+    _check_stop()
     try:
         pg.click(x=x, y=y, clicks=2 if double else 1, interval=0.08, button=button)
     except pg.FailSafeException as e:
@@ -585,10 +604,26 @@ def _type(text: str) -> None:
     import keyboard
 
     if len(text) > 300:
+        _check_stop()
         _paste(text)
-    else:
+        return
+    # In short runs, so a stop takes effect within about 50 ms.
+    for start in range(0, len(text), 12):
+        if _stop.is_set():
+            raise ToolError(f"stopped after typing {start} of {len(text)} characters.")
         # exact=True sends Unicode events, so Devanagari and every keyboard layout work.
-        keyboard.write(text, delay=0.004, exact=True)
+        keyboard.write(text[start:start + 12], delay=0.004, exact=True)
+
+
+def _send(combo: str) -> None:
+    """Press keys, unless the user has pressed stop."""
+    global _own_escape_until
+    import keyboard
+
+    _check_stop()
+    if "esc" in combo:
+        _own_escape_until = time.monotonic() + 0.4
+    keyboard.send(combo)
 
 
 def _paste(text: str) -> None:
@@ -645,13 +680,205 @@ def _target_and_activate(window: str) -> Window:
     return w
 
 
+# --- controls Windows knows about -------------------------------------------
+
+
+def target_windows(w: Window) -> list[int]:
+    """The window plus its own open menus and dialogs, which are separate windows.
+
+    While a dialog is open its parent is disabled, so only the dialog is searched:
+    a "Save" in the window behind it cannot be pressed anyway.
+    """
+    import win32con
+    import win32gui
+    import win32process
+
+    popups: list[int] = []
+
+    def collect(hwnd, _):
+        if hwnd == w.hwnd or not win32gui.IsWindowVisible(hwnd):
+            return
+        if win32process.GetWindowThreadProcessId(hwnd)[1] != w.pid:
+            return
+        owner = win32gui.GetWindow(hwnd, win32con.GW_OWNER)
+        while owner and owner != w.hwnd:
+            owner = win32gui.GetWindow(owner, win32con.GW_OWNER)
+        if owner == w.hwnd or win32gui.GetClassName(hwnd) == "#32768":
+            popups.append(hwnd)
+
+    try:
+        win32gui.EnumWindows(collect, None)
+        if popups and not win32gui.IsWindowEnabled(w.hwnd):
+            return popups
+    except Exception as e:
+        log.info("listing popups of %r: %s", w.title, e)
+    return popups + [w.hwnd]
+
+
+def window_controls(w: Window | None) -> list[uia.Control]:
+    """What Windows says is in the app, or nothing when the app does not say."""
+    if w is None or w.pid == os.getpid():
+        return []
+    try:
+        return uia.controls(target_windows(w))
+    except uia.Unavailable as e:
+        log.info("no control list for %r, reading the screen instead: %s", w.title, e)
+        return []
+
+
+def describe_control(c: uia.Control) -> str:
+    extra = " (greyed out)" if not c.enabled else ""
+    return f"{c.kind} {c.name!r}{extra}" if c.name else f"{c.kind} with no name"
+
+
+def choose_control(pool: list[uia.Control], wanted: str, occurrence: int = 0) -> uia.Control:
+    """One control, refusing to guess between several, like `choose_match`."""
+    if occurrence >= 1:
+        if occurrence > len(pool):
+            raise ToolError(f"only {len(pool)} match(es) for {wanted!r}; occurrence {occurrence} does not exist")
+        return pool[occurrence - 1]
+    if len(pool) == 1:
+        return pool[0]
+    listing = "\n".join(
+        f"  occurrence={i}: {describe_control(c)} at ({c.center[0]}, {c.center[1]})"
+        for i, c in enumerate(pool[:8], 1)
+    )
+    raise ToolError(
+        f"{len(pool)} places on screen match {wanted!r}, so nothing was clicked:\n{listing}\n"
+        f"Call again with occurrence set to the one you mean."
+    )
+
+
+def _reachable(c: uia.Control) -> bool:
+    """Whether a mouse click at the control's centre would land in its own window."""
+    import win32gui
+
+    if c.offscreen or c.area == 0:
+        return False
+    try:
+        hwnd = win32gui.WindowFromPoint(c.center)
+        return (ctypes.windll.user32.GetAncestor(hwnd, 2) or hwnd) == c.hwnd  # GA_ROOT
+    except Exception:
+        return False
+
+
+def click_control(w: Window, c: uia.Control, button: str, double: bool) -> str:
+    """Click a control with the mouse, or press it directly when the mouse cannot reach it."""
+    if not c.enabled:
+        raise ToolError(f"the {describe_control(c)} cannot be clicked right now")
+    if c.offscreen and uia.scroll_into_view(c):
+        time.sleep(0.2)
+        again = [k for k in window_controls(w) if (k.kind, k.name) == (c.kind, c.name) and not k.offscreen]
+        if len(again) == 1:
+            c = again[0]
+    if _reachable(c):
+        _click(*c.center, button, double)
+        return f"Clicked the {describe_control(c)} at ({c.center[0]}, {c.center[1]})"
+    if button == "left" and not double:
+        _check_stop()
+        if uia.press(c):
+            return f"Pressed the {describe_control(c)}"
+    raise ToolError(f"the {describe_control(c)} is covered or scrolled out of view, so it was not clicked")
+
+
+# --- quick keys for instant commands ----------------------------------------
+
+BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe"}
+#: Harmless in any app.
+ANYWHERE = {
+    "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab", "page down": "page down",
+    "page up": "page up", "top": "ctrl+home", "bottom": "ctrl+end",
+}
+#: Only in a browser: Ctrl+T makes a table in Excel, Ctrl+minus deletes cells, F5 starts a slide show.
+IN_BROWSER = {
+    "new tab": "ctrl+t", "back": "alt+left", "forward": "alt+right", "refresh": "f5",
+    "zoom in": "ctrl+=", "zoom out": "ctrl+-", "reset zoom": "ctrl+0",
+}
+_DONE = {
+    "next tab": "Next tab.", "previous tab": "Previous tab.", "page down": "Page down.", "page up": "Page up.",
+    "top": "At the top.", "bottom": "At the bottom.", "new tab": "Opened a new tab.", "back": "Went back.",
+    "forward": "Went forward.", "refresh": "Refreshed.", "zoom in": "Zoomed in.", "zoom out": "Zoomed out.",
+    "reset zoom": "Zoom reset.",
+}
+
+
+def quick_key(name: str) -> str:
+    """Press one of a fixed set of navigation keys in the app the user was last in."""
+    w = resolve_window()
+    if w is None:
+        raise ToolError("no app to send that to")
+    combo = ANYWHERE.get(name)
+    if combo is None and w.process.lower() in BROWSERS:
+        combo = IN_BROWSER.get(name)
+    if combo is None:
+        raise ToolError(f"{name!r} is only done directly in a web browser")
+    _step_aside()
+    if not activate(w):
+        raise ToolError(f"could not bring {w.title!r} to the front")
+    _send(combo)
+    return _DONE[name]
+
+
+def quick_scroll(direction: str, notches: int) -> str:
+    """Scroll the app the user was last in, where the mouse is if it is over that app."""
+    import win32gui
+
+    w = resolve_window()
+    if w is None:
+        raise ToolError("no app to scroll")
+    _step_aside()
+    if not activate(w):
+        raise ToolError(f"could not bring {w.title!r} to the front")
+    pg = _pyautogui()
+    x, y = win32gui.GetCursorPos()
+    under = win32gui.WindowFromPoint((x, y))
+    if (ctypes.windll.user32.GetAncestor(under, 2) or under) != w.hwnd:
+        left, top, right, bottom = _clip(w.rect)
+        x, y = (left + right) // 2, (top + bottom) // 2
+        _guard_point(x, y)
+        pg.moveTo(x, y)
+    _check_stop()
+    try:
+        pg.scroll(notches * WHEEL_DELTA * (1 if direction == "up" else -1))
+    except pg.FailSafeException as e:
+        raise ToolError("aborted: the mouse was moved into a screen corner") from e
+    return f"Scrolled {direction}."
+
+
 # --- tools ------------------------------------------------------------------
 
 
 def register(reg: ToolRegistry, router: Any = None, settings: Any = None) -> None:
-    reg.describe_category("gui", "operate any app with mouse and keyboard: click buttons by their text, type, press shortcuts, scroll, wait for text, find icons")
+    reg.describe_category("gui", "operate any app with mouse and keyboard: list its buttons and icons, click them by name, type, press shortcuts, scroll, wait for text")
 
+    global _stop
+    _stop = reg.stop
     _tracker.start()
+
+    @reg.register(tier=Tier.AUTO, category="gui")
+    def list_controls(window: str = "", contains: str = "") -> str:
+        """List the buttons, icons, links, tabs and fields in an app, by name. Free.
+
+        Icon buttons with no text on them have names too, such as 'Settings' or
+        'Back'. Pass a name from here to click_text to click it.
+
+        Args:
+            window: Part of the target window's title. Empty means the app the user was last in.
+            contains: Only list names containing this.
+        """
+        w = resolve_window(window)
+        if w is None:
+            raise ToolError("no target window. Pass `window` with part of its title (list_windows shows them).")
+        want = contains.lower().strip()
+        found = [c for c in window_controls(w) if c.active and not c.offscreen and want in c.name.lower()]
+        if not found:
+            what = f"anything matching {contains!r}" if want else "its controls"
+            return (f"{w.title!r} does not list {what}. "
+                    f"Use read_screen for text, or locate_on_screen for an icon.")
+        found.sort(key=lambda c: (c.rect[1] // 12, c.rect[0]))
+        lines = list(dict.fromkeys(describe_control(c) for c in found))
+        more = f"\n... and {len(lines) - 80} more; use `contains` to narrow it" if len(lines) > 80 else ""
+        return f"In {w.title!r}:\n" + "\n".join(lines[:80]) + more
 
     @reg.register(tier=Tier.CONFIRM, category="gui")
     def click_text(
@@ -661,16 +888,17 @@ def register(reg: ToolRegistry, router: Any = None, settings: Any = None) -> Non
         button: str = "left",
         double_click: bool = False,
     ) -> str:
-        """Click a button, link, tab or label by the words written on it.
+        """Click a button, icon, link, tab, field or label by its name or the words on it.
 
-        Reads the screen locally (free, no quota). Pass `window` with part of
+        Works locally (free, no quota), including icon buttons that have a name
+        in list_controls. Pass `window` with part of
         the app's title whenever you know it, so the right app is brought
         forward and searched. If several places match, nothing is clicked and
         the candidates are listed — then call again with `occurrence`.
-        For icons with no text, use locate_on_screen then click_at.
+        If an icon has no name, use locate_on_screen then click_at.
 
         Args:
-            text: The visible words to click, e.g. 'Save' or 'Sign in'.
+            text: The name or visible words to click, e.g. 'Save' or 'Sign in'.
             window: Part of the target window's title. Empty means the app the user was last in.
             occurrence: Which match to click when there are several, counting from 1.
             button: 'left', 'right' or 'middle'.
@@ -681,13 +909,22 @@ def register(reg: ToolRegistry, router: Any = None, settings: Any = None) -> Non
         w = _target_and_activate(window) if window or resolve_window() else None
         _step_aside()
         time.sleep(0.15)  # let a just-activated window finish repainting
-        passes = screen_passes(w)
-        match, tier, _ = choose_match(passes, text, occurrence)
+        _check_stop()
         where = f" in {w.title!r}" if w else ""
+        known = window_controls(w)
+        exact, partial = uia.rank(known, text)
+        if exact:
+            return click_control(w, choose_control(exact, text, occurrence), button, double_click) + f"{where}."
+        passes = screen_passes(w)
+        if partial and not rank_matches(passes, text)[0]:
+            return click_control(w, choose_control(partial, text, occurrence), button, double_click) + f"{where}."
+        match, tier, _ = choose_match(passes, text, occurrence)
         if match is None:
+            names = list(dict.fromkeys(c.name for c in known if c.active and c.name and not c.offscreen))[:30]
             return (
                 f"Error: {text!r} is not visible{where}. Text that is visible: "
                 f"{visible_text_hint(passes[0])}"
+                + (f"\nControls: {', '.join(names)}" if names else "")
             )
         x, y = match.center
         _click(x, y, button, double_click)
@@ -733,9 +970,7 @@ def register(reg: ToolRegistry, router: Any = None, settings: Any = None) -> Non
             raise ToolError(f"{w.title!r} lost focus, so nothing was typed")
         _type(text)
         if press_enter:
-            import keyboard
-
-            keyboard.send("enter")
+            _send("enter")
         return f"Typed {len(text)} character(s) into {w.title!r}{' and pressed Enter' if press_enter else ''}."
 
     @reg.register(tier=Tier.CONFIRM, category="gui")
@@ -746,14 +981,12 @@ def register(reg: ToolRegistry, router: Any = None, settings: Any = None) -> Non
             keys: The combination, joined with '+'. Several steps can be comma-separated: 'ctrl+a, delete'.
             window: Part of the target window's title. Empty means the app the user was last in.
         """
-        import keyboard
-
         combo = validate_keys(keys)
         w = _target_and_activate(window)
         _step_aside()
         if not activate(w):
             raise ToolError(f"{w.title!r} lost focus, so no keys were sent")
-        keyboard.send(combo)
+        _send(combo)
         return f"Pressed {combo} in {w.title!r}."
 
     @reg.register(tier=Tier.AUTO, category="gui")
@@ -810,15 +1043,16 @@ def register(reg: ToolRegistry, router: Any = None, settings: Any = None) -> Non
                 return f"{text!r} is visible at ({h.center[0]}, {h.center[1]})."
             if time.time() >= deadline:
                 break
-            time.sleep(0.6)
+            if _stop.wait(0.6):
+                raise ToolError(f"stopped waiting for {text!r}.")
         return f"{text!r} did not appear within {limit}s. Visible text: {visible_text_hint(words, 25)}"
 
     @reg.register(tier=Tier.AUTO, category="gui")
     def locate_on_screen(description: str, window: str = "") -> str:
         """Find something with no text on it — an icon, a slider, a picture — and return its position.
 
-        COSTS A SCARCE VISION REQUEST. Use click_text for anything that has
-        words on it. Pass the returned coordinates to click_at.
+        COSTS A SCARCE VISION REQUEST. Try list_controls first: most icons have
+        a name that click_text accepts. Pass the returned coordinates to click_at.
 
         Args:
             description: What to find, e.g. 'the gear-shaped settings icon'.
